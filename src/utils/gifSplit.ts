@@ -6,6 +6,8 @@ export type SplitOptions = {
   maxPieceBytes?: number | null,
   /** true: 解像度は下げず、色数とFPSだけで調整する */
   lockResolution?: boolean,
+  /** true: 画像を伸ばさず、比率を保ったまま全体の中央におさめる(足りない部分は透明) */
+  keepAspect?: boolean,
 };
 
 export type SplitInfo = {
@@ -44,7 +46,12 @@ export async function splitGifIntoCells(
   // 出力は元の画像の比率に関係なく、各マスを正方形にする
   // (Slack/Discordは正方形のマスに表示するため、長方形だと隙間ができる)。
   // 1マスの面積を保つ大きさにし、マスの縦横比が違う場合はその分引き伸ばす。
-  const baseSize = Math.max(1, Math.min(256, Math.round(Math.sqrt(cellWidth * cellHeight))));
+  // keepAspect のときは、比率を保って全体におさめる正方形マスの一辺(元画像のpx)
+  const squareSide = Math.max(width / hCells, height / vCells);
+  const keepAspect = !!options.keepAspect && hCells * vCells > 1;
+  const baseSize = keepAspect
+    ? Math.max(1, Math.min(256, Math.round(squareSide)))
+    : Math.max(1, Math.min(256, Math.round(Math.sqrt(cellWidth * cellHeight))));
 
   const encodeStep = async (step: Step, stepIx: number, attempt: number, attempts: number): Promise<SplitResult> => {
     const outSize = options.lockResolution ? baseSize : Math.max(8, Math.round(baseSize * step.scale));
@@ -98,17 +105,30 @@ export async function splitGifIntoCells(
       for (let y = 0; y < vCells; y += 1) {
         for (let x = 0; x < hCells; x += 1) {
           cutoutCtx.clearRect(0, 0, outSize, outSize);
-          cutoutCtx.drawImage(
-            frame.canvas,
-            x * cellWidth,
-            y * cellHeight,
-            cellWidth,
-            cellHeight,
-            0,
-            0,
-            outSize,
-            outSize,
-          );
+          if (keepAspect) {
+            const k = outSize / squareSide;
+            const offX = (squareSide * hCells - width) / 2;
+            const offY = (squareSide * vCells - height) / 2;
+            cutoutCtx.drawImage(
+              frame.canvas,
+              (offX - x * squareSide) * k,
+              (offY - y * squareSide) * k,
+              width * k,
+              height * k,
+            );
+          } else {
+            cutoutCtx.drawImage(
+              frame.canvas,
+              x * cellWidth,
+              y * cellHeight,
+              cellWidth,
+              cellHeight,
+              0,
+              0,
+              outSize,
+              outSize,
+            );
+          }
           const { data } = cutoutCtx.getImageData(0, 0, outSize, outSize);
           encoders[y][x].postMessage({
             addFrame: data,

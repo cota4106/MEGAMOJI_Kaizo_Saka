@@ -232,6 +232,7 @@ export default defineComponent({
     applyExternalSnapshot: { type: Function as PropType<(s: unknown) => void>, default: null },
   },
   emits: [
+    "stretch-aspect",
     "incoming-preset",
     "render",
     "update:emojiSize",
@@ -294,6 +295,19 @@ export default defineComponent({
     };
   },
   computed: {
+    /**
+     * 元画像が「正方形(など)に引き伸ばされて」絵文字になるときの縦横比(横/縦)。引き伸ばされないときは null。
+     * パーツはこの形の上に置く(置いた形のまま結果に出るように、元画像の比率ではなくこちらを使う)。
+     */
+    stretchAspect(): number | null {
+      const splitting = this.conf.cells[0] * this.conf.cells[1] > 1;
+      if (splitting) {
+        if (this.conf.keepAspect) return null;
+        return this.conf.cells[0] / this.conf.cells[1];
+      }
+      if (this.conf.trimming.value !== "") return null;
+      return this.conf.targetAspect > 0 ? this.conf.targetAspect : 1;
+    },
     imageAspect(): number | null {
       return this.baseImage && this.baseImage.height > 0
         ? this.baseImage.width / this.baseImage.height
@@ -310,6 +324,10 @@ export default defineComponent({
     },
   },
   watch: {
+    stretchAspect: {
+      handler(v: number | null): void { this.$emit("stretch-aspect", v); },
+      immediate: true,
+    },
     // 履歴・プリセット・ギャラリーなどで分割ありの設定が復元されたときは、分割欄を開いて見えるようにする
     "conf.cells": {
       handler(): void {

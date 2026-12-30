@@ -70,6 +70,7 @@ export default defineComponent({
   },
   data() {
     return {
+      stretchAspect: 1 as (number | null),
       toolsCategories: [
         { value: "image", label: "画像・GIFの加工" },
         { value: "slack", label: "Slack・共有" },
@@ -105,6 +106,34 @@ export default defineComponent({
     };
   },
   computed: {
+    /**
+     * パーツを置く土台の絵。元画像が絵文字にするとき引き伸ばされる場合(「ぴっちり」など)は、
+     * 先に同じ形へ引き伸ばした絵にする。こうしないと、パーツまで一緒に縦や横に伸びてしまう。
+     */
+    overlaySource(): HTMLCanvasElement | null {
+      const src = this.sourceImage as HTMLCanvasElement | null;
+      const aspect = this.stretchAspect;
+      if (!src || !aspect || src.width < 1 || src.height < 1) {
+        return src;
+      }
+      const cur = src.width / src.height;
+      if (Math.abs(cur - aspect) / aspect < 0.02) {
+        return src;
+      }
+      const long = Math.max(src.width, src.height);
+      const w = aspect >= 1 ? long : Math.max(1, Math.round(long * aspect));
+      const h = aspect >= 1 ? Math.max(1, Math.round(long / aspect)) : long;
+      const out = document.createElement("canvas");
+      out.width = w;
+      out.height = h;
+      const ctx = out.getContext("2d");
+      if (!ctx) {
+        return src;
+      }
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(src, 0, 0, w, h);
+      return out;
+    },
     miniPreviewUrl(): string | null {
       const firstRow = this.resultImages[0];
       if (!firstRow || !firstRow[0]) {
@@ -114,6 +143,7 @@ export default defineComponent({
     },
   },
   watch: {
+    stretchAspect(): void { this.applyComposite(); },
     overlays: {
       handler(): void { this.applyComposite(); },
       deep: true,
@@ -176,9 +206,10 @@ export default defineComponent({
       let result: HTMLCanvasElement = src;
       let top: HTMLCanvasElement | null = null;
       if (items.length > 0) {
+        const base = this.overlaySource || src;
         try {
-          result = (await compositeOverlays(src, items, "effect")) || src;
-          top = await compositeOverlays(src, items, "top");
+          result = (await compositeOverlays(base, items, "effect")) || base;
+          top = await compositeOverlays(base, items, "top");
         } catch (_) {
           result = src; // 合成に失敗しても元画像でエフェクトは動かす
         }
@@ -355,7 +386,7 @@ export default defineComponent({
           <OverlayEditor
               v-model="overlays"
               :show="(ui.mode == 'text' || ui.mode == 'file') && !ui.tools && !ui.showTargetPanel"
-              :source="sourceImage" />
+              :source="overlaySource" />
           <VideoToGif
               :show="ui.mode == 'file' && !ui.tools && !ui.showTargetPanel" />
           <Card v-if="ui.tools">
@@ -401,6 +432,7 @@ export default defineComponent({
               :top-image="topImage"
               :get-external-snapshot="getTextSnapshotForPreset"
               :apply-external-snapshot="applyTextSnapshotFromPreset"
+              @stretch-aspect="stretchAspect = $event"
               @incoming-preset="ui.tools = false; ui.showTargetPanel = true"
               @render="onRenderTarget" />
         </GridItem>

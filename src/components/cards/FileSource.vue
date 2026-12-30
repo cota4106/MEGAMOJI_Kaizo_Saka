@@ -49,6 +49,7 @@ export default defineComponent({
         emojiName: "",
         limitKB: "" as string, // 分割後の1つ1つの最大サイズ(KB)。空欄なら制限なし
         lockResolution: false,
+        keepAspect: false,
         resultNote: "" as string,
         sourceUrl: null as (string | null), // 元GIFのプレビュー用URL
         result: null as null | {
@@ -80,6 +81,30 @@ export default defineComponent({
       }
       return suggestCellGrids(this.gif.width / this.gif.height);
     },
+    /** 「伸ばさない」のとき: 余白も含めた全体のマスの形で表示枠を作り、GIFをその中央に置く */
+    gifKeepLayout(): { box: Record<string, string>, img: Record<string, string> } | null {
+      const [h, v] = this.gif.cells;
+      if (!this.gif.keepAspect || h * v <= 1 || !this.gif.width || !this.gif.height) {
+        return null;
+      }
+      const side = Math.max(this.gif.width / h, this.gif.height / v);
+      return {
+        box: {
+          width: `min(360px, calc(260px * ${h} / ${v}))`,
+          aspectRatio: `${h} / ${v}`,
+        },
+        img: {
+          position: "absolute",
+          left: "50%",
+          top: "50%",
+          transform: "translate(-50%, -50%)",
+          width: `${(this.gif.width / (side * h)) * 100}%`,
+          height: `${(this.gif.height / (side * v)) * 100}%`,
+          maxWidth: "none",
+          maxHeight: "none",
+        },
+      };
+    },
     gifGridStyle(): Record<string, string> {
       const [h, v] = this.gif.cells;
       const line = "rgba(255, 64, 64, 0.9)";
@@ -95,7 +120,7 @@ export default defineComponent({
     },
     gifDistortionPercent(): number | null {
       const [h, v] = this.gif.cells;
-      if (!this.gif.width || !this.gif.height || !h || !v || h * v <= 1) {
+      if (!this.gif.width || !this.gif.height || !h || !v || h * v <= 1 || this.gif.keepAspect) {
         return null;
       }
       return Math.round(cellDistortion(this.gif.width / this.gif.height, h, v) * 100);
@@ -222,7 +247,7 @@ export default defineComponent({
           (done, total) => {
             this.gif.progress = { done, total };
           },
-          { maxPieceBytes, lockResolution: this.gif.lockResolution },
+          { maxPieceBytes, lockResolution: this.gif.lockResolution, keepAspect: this.gif.keepAspect },
         );
         const largest = `${(info.largestBytes / 1024).toFixed(1)} KB`;
         const detail = `${info.size}x${info.size}px / ${info.colors}色 / ${info.frameCount}コマ`;
@@ -307,8 +332,12 @@ export default defineComponent({
           <span v-if="gif.status === 'error'" class="gif-status gif-status-error">
             {{ gif.errorMessage }}
           </span>
-          <div v-if="gif.sourceUrl && gif.frames.length > 0" class="gif-source-preview">
-            <img :src="gif.sourceUrl" class="gif-source-img">
+          <div
+              v-if="gif.sourceUrl && gif.frames.length > 0"
+              class="gif-source-preview"
+              :class="{ 'gif-keep': !!gifKeepLayout }"
+              :style="gifKeepLayout ? gifKeepLayout.box : undefined">
+            <img :src="gif.sourceUrl" class="gif-source-img" :style="gifKeepLayout ? gifKeepLayout.img : undefined">
             <div class="gif-grid-overlay" :style="gifGridStyle"></div>
           </div>
           <span v-if="gif.sourceUrl && gif.frames.length > 0" class="gif-order-hint">
@@ -321,7 +350,10 @@ export default defineComponent({
               <NumberInput v-model="gif.cells[1]" :min="1" style="width: 80px;" />
             </div>
             <span class="gif-order-hint">(横 x 縦)</span>
-            <span v-if="gif.cells[0] * gif.cells[1] > 1" class="gif-order-hint">
+            <span v-if="gif.cells[0] * gif.cells[1] > 1 && gif.keepAspect" class="gif-order-hint">
+              分割したマスはすべて正方形になります。GIFは伸ばさずに全体の中央へおさめ、足りない部分は透明になります。
+            </span>
+            <span v-else-if="gif.cells[0] * gif.cells[1] > 1" class="gif-order-hint">
               分割したマスはすべて正方形になります(元のGIFの比率と合わない分割数だと、その分引き伸ばされます)。
             </span>
             <span
@@ -344,6 +376,10 @@ export default defineComponent({
                 </button>
               </div>
             </details>
+            <label v-if="gif.cells[0] * gif.cells[1] > 1" class="gif-limit-lock">
+              <input v-model="gif.keepAspect" type="checkbox" name="GIF分割で伸ばさない">
+              GIFを伸ばさず、足りない部分を透明にする
+            </label>
             <div class="gif-limit-row">
               <label class="gif-limit-label">1つ1つの最大サイズ(KB)</label>
               <input
@@ -444,6 +480,15 @@ export default defineComponent({
   display: inline-block;
   max-width: 360px;
   line-height: 0;
+}
+
+.gif-source-preview.gif-keep {
+  display: block;
+  background-image:
+    linear-gradient(45deg, rgba(128, 128, 128, 0.25) 25%, transparent 25%, transparent 75%, rgba(128, 128, 128, 0.25) 75%),
+    linear-gradient(45deg, rgba(128, 128, 128, 0.25) 25%, transparent 25%, transparent 75%, rgba(128, 128, 128, 0.25) 75%);
+  background-position: 0 0, 6px 6px;
+  background-size: 12px 12px;
 }
 
 .gif-source-img {
