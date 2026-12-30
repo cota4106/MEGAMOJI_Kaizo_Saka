@@ -13,6 +13,8 @@ type Options = {
    * 通常版より小さければそちらを使う。サイズ圧縮用。
    */
   diff?: boolean,
+  /** 誤差拡散(Floyd–Steinberg)で色の荒れを目立たなくする。容量は増える */
+  dither?: boolean,
 };
 
 // eslint-disable-next-line no-restricted-globals, @typescript-eslint/no-explicit-any
@@ -41,6 +43,55 @@ const genColorFinder = (palette: number[][]) => {
     }
     return cache[key];
   };
+};
+
+/** Floyd–Steinberg 法のディザで、色をパレットの色に割り当てる(透明な画素は透明のまま) */
+const ditherFrame = (
+  pixelData: Uint8ClampedArray,
+  indexed: Uint8Array,
+  width: number,
+  height: number,
+  palette: number[][],
+  transparent: boolean,
+  transparentIndex: number,
+): void => {
+  const err = new Float32Array(width * height * 3);
+  const cache = new Map<number, number>();
+  const clamp = (v: number) => (v < 0 ? 0 : v > 255 ? 255 : v); // eslint-disable-line no-nested-ternary
+  const spread = (x: number, y: number, k: number, er: number, eg: number, eb: number, wgt: number) => {
+    if (x < 0 || x >= width || y >= height) return;
+    const o = (y * width + x) * 3;
+    err[o] += er * wgt;
+    err[o + 1] += eg * wgt;
+    err[o + 2] += eb * wgt;
+  };
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const i = y * width + x;
+      if (transparent && pixelData[i * 4 + 3] < 128) {
+        indexed[i] = transparentIndex;
+      } else {
+        const r = clamp(pixelData[i * 4] + err[i * 3]);
+        const g = clamp(pixelData[i * 4 + 1] + err[i * 3 + 1]);
+        const b = clamp(pixelData[i * 4 + 2] + err[i * 3 + 2]);
+        const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        let ix = cache.get(key);
+        if (ix === undefined) {
+          ix = nearestColorIndex(palette, [r, g, b]);
+          cache.set(key, ix);
+        }
+        indexed[i] = ix;
+        const [pr, pg, pb] = palette[ix];
+        const er = r - pr;
+        const eg = g - pg;
+        const eb = b - pb;
+        spread(x + 1, y, 0, er, eg, eb, 7 / 16);
+        spread(x - 1, y + 1, 0, er, eg, eb, 3 / 16);
+        spread(x, y + 1, 0, er, eg, eb, 5 / 16);
+        spread(x + 1, y + 1, 0, er, eg, eb, 1 / 16);
+      }
+    }
+  }
 };
 
 ctx.addEventListener("message", (msg) => {
@@ -72,6 +123,10 @@ ctx.addEventListener("message", (msg) => {
       const indexedFrames = frames.map((frame) => {
         const pixelData = frame.data;
         const indexed = new Uint8Array(width * height);
+        if (options.dither) {
+          ditherFrame(pixelData, indexed, width, height, palette, transparent, transparentIndex);
+          return indexed;
+        }
         for (let i = 0; i < indexed.length; i += 1) {
           if (transparent && pixelData[i * 4 + 3] < 128) {
             indexed[i] = transparentIndex;

@@ -1,6 +1,6 @@
 import { decodeGif } from "./gifDecode";
 import {
-  Extracted, optimizeToSize, scaleCanvas, EncodeResult,
+  Extracted, optimizeToSize, scaleCanvas, EncodeResult, Trial,
 } from "./videoGif";
 
 export type CompressOutcome = {
@@ -14,6 +14,8 @@ export type CompressOutcome = {
   met: boolean,
   /** 何回圧縮したか(「もう一度圧縮」を使わなければ 1) */
   passes: number,
+  /** 試した設定の一覧(静止画では空)。「もう一度圧縮」のときは、各回の分を続けて並べる */
+  trials: Trial[],
 };
 
 export type CompressOptions = {
@@ -21,6 +23,8 @@ export type CompressOptions = {
   maxLongSide?: number | null,
   /** 1回で上限に収まらなかったら、圧縮後のGIFをもう一度圧縮する(アニメGIFのみ) */
   repeat?: boolean,
+  /** ディザで色の荒れを抑える(容量は増える) */
+  dither?: boolean,
 };
 
 /** 繰り返し圧縮の最大回数 */
@@ -104,13 +108,13 @@ const compressStatic = async (
     last = { blob, w, h };
     if (blob.size <= maxBytes) {
       return {
-        blob, ext: "png", width: w, height: h, animated: false, frameCount: 1, met: true, passes: 1,
+        blob, ext: "png", width: w, height: h, animated: false, frameCount: 1, met: true, passes: 1, trials: [],
       };
     }
   }
   const l = last as { blob: Blob, w: number, h: number };
   return {
-    blob: l.blob, ext: "png", width: l.w, height: l.h, animated: false, frameCount: 1, met: false, passes: 1,
+    blob: l.blob, ext: "png", width: l.w, height: l.h, animated: false, frameCount: 1, met: false, passes: 1, trials: [],
   };
 };
 
@@ -121,6 +125,7 @@ const compressAnimated = async (
   lockResolution: boolean,
   onTry?: (n: number) => void,
   maxLongSide: number | null = null,
+  dither = false,
 ): Promise<CompressOutcome> => {
   const buffer = await file.arrayBuffer();
   const decoded = await decodeGif(buffer);
@@ -133,8 +138,10 @@ const compressAnimated = async (
   const prepared = decoded.frames.map((f) => (transparent ? f.canvas : flattenOnWhite(f.canvas)));
   const ex: Extracted = {
     transparent,
+    dither,
     frames: fit < 1 ? prepared.map((c) => scaleCanvas(c, outW, outH)) : prepared,
     fps: 1000 / Math.max(avgDelay, 20),
+    delays: decoded.frames.map((f) => Math.max(20, f.delay)),
     width: outW,
     height: outH,
   };
@@ -149,6 +156,7 @@ const compressAnimated = async (
     frameCount: r.frameCount,
     met: outcome.met,
     passes: 1,
+    trials: outcome.trials.map((t) => ({ ...t, pass: 1 })),
   };
 };
 
@@ -177,7 +185,14 @@ export const compressImageFile = async (
   const count = (n: number) => {
     if (onTry) onTry(total + n);
   };
-  let best = await compressAnimated(file, maxBytes, lockResolution, count, maxLongSide);
+  let best = await compressAnimated(
+    file,
+    maxBytes,
+    lockResolution,
+    count,
+    maxLongSide,
+    !!options.dither,
+  );
   if (!options.repeat) {
     return best;
   }
@@ -186,11 +201,12 @@ export const compressImageFile = async (
     total += 20; // 試行回数の表示が戻らないように、1回ごとに十分大きな値を足す
     const next = new File([best.blob], "pass.gif", { type: "image/gif" });
     // eslint-disable-next-line no-await-in-loop
-    const o = await compressAnimated(next, maxBytes, lockResolution, count, null);
+    const o = await compressAnimated(next, maxBytes, lockResolution, count, null, !!options.dither);
     if (o.blob.size >= best.blob.size * 0.98) {
       break; // これ以上小さくならない
     }
-    best = { ...o, passes: best.passes + 1 };
+    best = { ...o, passes: best.passes + 1, trials: [...best.trials, ...o.trials.map((t) => ({ ...t, pass: best.passes + 1 }))],
+    };
   }
   return best;
 };

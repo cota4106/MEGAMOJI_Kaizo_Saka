@@ -28,6 +28,7 @@ export default defineComponent({
       useLongSide: false,
       longSide: 128,
       repeat: false,
+      dither: false,
       busy: false,
       tried: 0,
       error: "",
@@ -44,6 +45,16 @@ export default defineComponent({
     },
     originalText(): string {
       return this.file ? formatKiB(this.file.size) : "";
+    },
+    /** 元のサイズと上限から、どれだけ小さくする必要があるか(計算できる事実だけを出す) */
+    needText(): string {
+      if (!this.file) return "";
+      const limit = this.limitBytes;
+      if (this.file.size <= limit) {
+        return `いまのサイズ(${formatKiB(this.file.size)})は上限(${formatKiB(limit)})以内です。圧縮しなくても使えます。`;
+      }
+      const pct = Math.max(1, Math.round((limit / this.file.size) * 100));
+      return `上限(${formatKiB(limit)})に収めるには、いまの約${pct}%まで小さくする必要があります(${formatKiB(this.file.size)} → ${formatKiB(limit)}以下)。`;
     },
     resultText(): string {
       return this.result ? formatKiB(this.result.blob.size) : "";
@@ -94,6 +105,7 @@ export default defineComponent({
           {
             maxLongSide: this.useLongSide ? Math.max(1, Math.floor(Number(this.longSide) || 1)) : null,
             repeat: this.repeat,
+            dither: this.dither,
           },
         );
         if (myToken !== this.token) return;
@@ -172,6 +184,9 @@ export default defineComponent({
             <span>KB以下</span>
           </span>
         </div>
+        <p class="ct-note">
+          {{ needText }}
+        </p>
         <Checkbox v-model="lockResolution" name="解像度を保つ">
           解像度(縦横の大きさ)を変えない(画質とコマ数だけで収める)
         </Checkbox>
@@ -187,6 +202,9 @@ export default defineComponent({
         <p v-if="useLongSide" class="ct-note">
           ※ 縦横比はそのままで、元の画像より大きくはしません。
         </p>
+        <Checkbox v-model="dither" name="ディザで色の荒れを抑える">
+          ディザで色の荒れを抑える(なめらかになりますが、容量は増えます。アニメGIFのみ)
+        </Checkbox>
         <Checkbox v-model="repeat" name="収まらなければもう一度圧縮">
           1回で収まらなければ、圧縮後のGIFをもう一度圧縮する(最大{{ maxPasses }}回。アニメGIFのみ)
         </Checkbox>
@@ -206,6 +224,33 @@ export default defineComponent({
           <p v-if="result.animated" class="ct-note">
             ※ 元のGIFに透明な部分があれば、透明のまま出力します(半透明の縁は透明/不透明のどちらかになります)。
           </p>
+          <details v-if="result.trials.length > 0" class="ct-trials">
+            <summary>試した設定を見る({{ result.trials.length }}回)</summary>
+            <div class="ct-table-wrap">
+              <table class="ct-table">
+              <thead>
+                <tr>
+                  <th v-if="result.passes > 1">回</th>
+                  <th>大きさ</th>
+                  <th>色数</th>
+                  <th>コマ</th>
+                  <th>容量</th>
+                  <th>収まる</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(t, i) in result.trials" :key="i" :class="{ 'ct-ok': t.ok }">
+                  <td v-if="result.passes > 1">{{ t.pass }}</td>
+                  <td>{{ t.width }}×{{ t.height }}</td>
+                  <td>{{ t.colors }}</td>
+                  <td>{{ t.frameCount }}</td>
+                  <td>{{ formatKiB(t.bytes) }}</td>
+                  <td>{{ t.ok ? "✅" : "×" }}</td>
+                </tr>
+              </tbody>
+              </table>
+            </div>
+          </details>
           <Button type="text" name="圧縮した画像を保存" @click="onDownload">
             <template #icon>
               💾
@@ -222,6 +267,40 @@ export default defineComponent({
 </template>
 
 <style scoped>
+.ct-trials {
+  font-size: var(--fontSizeSmall, var(--fontSizeMedium));
+  color: var(--fg);
+}
+
+.ct-trials summary {
+  cursor: pointer;
+}
+
+.ct-table-wrap {
+  max-width: 100%;
+  margin-top: var(--spacingSmall);
+  overflow-x: auto;
+
+  /* 表が広くても、画面全体を横に広げない */
+  contain: inline-size;
+}
+
+.ct-table {
+  border-collapse: collapse;
+}
+
+.ct-table th,
+.ct-table td {
+  padding: 2px 6px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.3);
+}
+
+.ct-table tr.ct-ok td {
+  font-weight: bold;
+}
+
 .tool-hint {
   margin: 0;
   font-size: var(--fontSizeSmall, var(--fontSizeMedium));
