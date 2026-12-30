@@ -13,6 +13,9 @@ export default defineComponent({
     donation() {
       window.open("https://note.com/zk_phi/n/n3a199c99d6d6");
     },
+    changelog() {
+      window.open("changelog.html");
+    },
     share() {
       window.open("https://twitter.com/share?url=https://cota4106.github.io/MEGAMOJI_Kaizo_Saka/&text=カスタム絵文字メーカー%20MEGAMOJI(サカバンペプシ改造版)&hashtags=メガ文字");
     },
@@ -36,6 +39,13 @@ export default defineComponent({
           🛠
         </template>
         改造版のGitHubページ
+      </Button>
+      /
+      <Button type="text" name="更新ログ" @click="changelog">
+        <template #icon>
+          📝
+        </template>
+        更新ログ
       </Button>
       /
       <Button type="text" @click="share">
