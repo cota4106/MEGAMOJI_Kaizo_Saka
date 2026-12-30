@@ -92,6 +92,7 @@ export const encodeGif = (
   delayMs: number,
   colors: number,
   transparent = false,
+  diff = false,
 ): Promise<Blob> => new Promise((resolve, reject) => {
   const worker = new Worker("./gifworker.js");
   worker.addEventListener("error", () => {
@@ -100,7 +101,7 @@ export const encodeGif = (
   });
   worker.postMessage({
     initialize: {
-      width, height, delay: delayMs, transparent, colors,
+      width, height, delay: delayMs, transparent, colors, diff,
     },
   });
   frames.forEach((f) => {
@@ -134,6 +135,31 @@ export const QUALITY_STEPS: Step[] = [
   { scale: 0.3, colors: 32, fpsFactor: 0.4 },
 ];
 
+/**
+ * 隣り合う2つの段階(a: 高画質側, b: 低画質側)のあいだを細かく刻んだ段階を返す(高画質側から順)。
+ * 「段階の間のちょうどよい設定」で、上限ぎりぎりまで画質を残すために使う。
+ * 実際には同じ見た目になる段階(解像度固定のときの大きさ違いなど)は省く。
+ */
+export const interpolateSteps = (a: Step, b: Step, lockResolution: boolean, n = 4): Step[] => {
+  const out: Step[] = [];
+  const key = (s: Step) => `${lockResolution ? 1 : Math.round(s.scale * 100)}-${s.colors}-${Math.round(s.fpsFactor * 100)}`;
+  const seen = new Set<string>([key(a), key(b)]);
+  for (let i = 1; i <= n; i += 1) {
+    const t = i / (n + 1);
+    const step: Step = {
+      scale: a.scale + (b.scale - a.scale) * t,
+      colors: Math.max(2, Math.round(a.colors + (b.colors - a.colors) * t)),
+      fpsFactor: a.fpsFactor + (b.fpsFactor - a.fpsFactor) * t,
+    };
+    const k = key(step);
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(step);
+    }
+  }
+  return out;
+};
+
 export type EncodeResult = {
   blob: Blob,
   width: number,
@@ -162,7 +188,7 @@ export const encodeWithStep = async (
   }
   const fps = ex.fps * f;
   const delayMs = Math.max(20, Math.round(1000 / fps));
-  const blob = await encodeGif(picked, w, h, delayMs, step.colors, !!ex.transparent);
+  const blob = await encodeGif(picked, w, h, delayMs, step.colors, !!ex.transparent, true);
   return {
     blob, width: w, height: h, fps: Math.round(fps * 10) / 10, colors: step.colors, frameCount: picked.length,
   };
@@ -206,5 +232,24 @@ export const optimizeToSize = async (
     const r = await run(mid);
     if (r.blob.size <= maxBytes) hi = mid; else lo = mid + 1;
   }
-  return { result: await run(hi), met: true, tried };
+  // 見つかった段階(hi)と、ひとつ前の収まらなかった段階のあいだを細かく探して、上限ぎりぎりの画質にする
+  let best = await run(hi);
+  const mids = interpolateSteps(QUALITY_STEPS[hi - 1], QUALITY_STEPS[hi], lockResolution);
+  let from = 0;
+  let to = mids.length; // to は「条件を満たす」側(mids.length = hi そのもの)
+  while (from < to) {
+    if (isCancelled && isCancelled()) throw new Error("cancelled");
+    const mid = Math.floor((from + to) / 2);
+    // eslint-disable-next-line no-await-in-loop
+    const r = await encodeWithStep(ex, mids[mid], lockResolution);
+    tried += 1;
+    if (onTry) onTry(tried);
+    if (r.blob.size <= maxBytes) {
+      to = mid;
+      best = r;
+    } else {
+      from = mid + 1;
+    }
+  }
+  return { result: best, met: true, tried };
 };

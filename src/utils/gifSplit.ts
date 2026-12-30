@@ -1,5 +1,5 @@
 import { DecodedGifFrame } from "./gifDecode";
-import { QUALITY_STEPS, Step } from "./videoGif";
+import { QUALITY_STEPS, Step, interpolateSteps } from "./videoGif";
 
 export type SplitOptions = {
   /** 分割後の「1つ1つ」の最大ファイルサイズ(バイト)。省略/null なら制限なし */
@@ -207,5 +207,22 @@ export async function splitGifIntoCells(
     const r = await run(mid);
     if (r.info.largestBytes <= limit) hi = mid; else lo = mid + 1;
   }
-  return finish(await run(hi), true);
+  // 見つかった段階とひとつ前の段階のあいだを細かく探して、上限ぎりぎりの画質にする
+  let best = await run(hi);
+  const mids = interpolateSteps(QUALITY_STEPS[hi - 1], QUALITY_STEPS[hi], !!options.lockResolution);
+  let from = 0;
+  let to = mids.length;
+  while (from < to) {
+    const mid = Math.floor((from + to) / 2);
+    tried += 1;
+    // eslint-disable-next-line no-await-in-loop
+    const r = await encodeStep(mids[mid], hi, tried, expectedTries + mids.length);
+    if (r.info.largestBytes <= limit) {
+      to = mid;
+      best = r;
+    } else {
+      from = mid + 1;
+    }
+  }
+  return finish(best, true);
 }
