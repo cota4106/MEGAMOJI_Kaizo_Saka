@@ -12,6 +12,24 @@ export type CompressOutcome = {
   animated: boolean,
   frameCount: number,
   met: boolean,
+  /** 何回圧縮したか(「もう一度圧縮」を使わなければ 1) */
+  passes: number,
+};
+
+export type CompressOptions = {
+  /** 圧縮後の「長辺」のピクセル数。元より大きい値のときは元の大きさのまま(拡大はしない) */
+  maxLongSide?: number | null,
+  /** 1回で上限に収まらなかったら、圧縮後のGIFをもう一度圧縮する(アニメGIFのみ) */
+  repeat?: boolean,
+};
+
+/** 繰り返し圧縮の最大回数 */
+export const MAX_PASSES = 6;
+
+/** 長辺が maxLongSide になる倍率(拡大はしない)。指定なしなら 1 */
+const fitScale = (w: number, h: number, maxLongSide: number | null | undefined): number => {
+  if (!maxLongSide || !globalThis.isFinite(maxLongSide) || maxLongSide < 1) return 1;
+  return Math.min(1, maxLongSide / Math.max(w, h));
 };
 
 const flattenOnWhite = (src: HTMLCanvasElement): HTMLCanvasElement => {
@@ -62,14 +80,19 @@ const compressStatic = async (
   file: File,
   maxBytes: number,
   lockResolution: boolean,
+  maxLongSide: number | null = null,
 ): Promise<CompressOutcome> => {
   const img = await loadImage(file);
-  const base = document.createElement("canvas");
+  let base = document.createElement("canvas");
   base.width = img.naturalWidth;
   base.height = img.naturalHeight;
   const bctx = base.getContext("2d");
   if (!bctx) throw new Error("Failed to get rendering context.");
   bctx.drawImage(img, 0, 0);
+  const fit = fitScale(base.width, base.height, maxLongSide);
+  if (fit < 1) {
+    base = scaleCanvas(base, Math.max(1, Math.round(base.width * fit)), Math.max(1, Math.round(base.height * fit)));
+  }
   let last: { blob: Blob, w: number, h: number } | null = null;
   const scales = lockResolution ? [1] : SCALES;
   for (let i = 0; i < scales.length; i += 1) {
@@ -81,13 +104,13 @@ const compressStatic = async (
     last = { blob, w, h };
     if (blob.size <= maxBytes) {
       return {
-        blob, ext: "png", width: w, height: h, animated: false, frameCount: 1, met: true,
+        blob, ext: "png", width: w, height: h, animated: false, frameCount: 1, met: true, passes: 1,
       };
     }
   }
   const l = last as { blob: Blob, w: number, h: number };
   return {
-    blob: l.blob, ext: "png", width: l.w, height: l.h, animated: false, frameCount: 1, met: false,
+    blob: l.blob, ext: "png", width: l.w, height: l.h, animated: false, frameCount: 1, met: false, passes: 1,
   };
 };
 
@@ -97,18 +120,23 @@ const compressAnimated = async (
   maxBytes: number,
   lockResolution: boolean,
   onTry?: (n: number) => void,
+  maxLongSide: number | null = null,
 ): Promise<CompressOutcome> => {
   const buffer = await file.arrayBuffer();
   const decoded = await decodeGif(buffer);
   const avgDelay = decoded.frames.reduce((s, f) => s + f.delay, 0) / decoded.frames.length;
   // 透明な部分がある場合は透明のまま出力し、無い場合だけ白地にならすだけ(見た目は同じ)
   const transparent = hasTransparency(decoded.frames.map((f) => f.canvas));
+  const fit = fitScale(decoded.width, decoded.height, maxLongSide);
+  const outW = Math.max(1, Math.round(decoded.width * fit));
+  const outH = Math.max(1, Math.round(decoded.height * fit));
+  const prepared = decoded.frames.map((f) => (transparent ? f.canvas : flattenOnWhite(f.canvas)));
   const ex: Extracted = {
     transparent,
-    frames: decoded.frames.map((f) => (transparent ? f.canvas : flattenOnWhite(f.canvas))),
+    frames: fit < 1 ? prepared.map((c) => scaleCanvas(c, outW, outH)) : prepared,
     fps: 1000 / Math.max(avgDelay, 20),
-    width: decoded.width,
-    height: decoded.height,
+    width: outW,
+    height: outH,
   };
   const outcome = await optimizeToSize(ex, maxBytes, lockResolution, onTry);
   const r: EncodeResult = outcome.result;
@@ -120,6 +148,7 @@ const compressAnimated = async (
     animated: true,
     frameCount: r.frameCount,
     met: outcome.met,
+    passes: 1,
   };
 };
 
@@ -138,9 +167,30 @@ export const compressImageFile = async (
   maxBytes: number,
   lockResolution: boolean,
   onTry?: (n: number) => void,
+  options: CompressOptions = {},
 ): Promise<CompressOutcome> => {
-  if (await isAnimatedGifFile(file)) {
-    return compressAnimated(file, maxBytes, lockResolution, onTry);
+  const maxLongSide = options.maxLongSide ?? null;
+  if (!(await isAnimatedGifFile(file))) {
+    return compressStatic(file, maxBytes, lockResolution, maxLongSide);
   }
-  return compressStatic(file, maxBytes, lockResolution);
+  let total = 0;
+  const count = (n: number) => {
+    if (onTry) onTry(total + n);
+  };
+  let best = await compressAnimated(file, maxBytes, lockResolution, count, maxLongSide);
+  if (!options.repeat) {
+    return best;
+  }
+  // 収まらなかったら、圧縮後のGIFを元にもう一度圧縮する(小さくならなくなるか、最大回数で止める)
+  while (!best.met && best.passes < MAX_PASSES) {
+    total += 20; // 試行回数の表示が戻らないように、1回ごとに十分大きな値を足す
+    const next = new File([best.blob], "pass.gif", { type: "image/gif" });
+    // eslint-disable-next-line no-await-in-loop
+    const o = await compressAnimated(next, maxBytes, lockResolution, count, null);
+    if (o.blob.size >= best.blob.size * 0.98) {
+      break; // これ以上小さくならない
+    }
+    best = { ...o, passes: best.passes + 1 };
+  }
+  return best;
 };

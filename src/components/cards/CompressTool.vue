@@ -6,7 +6,7 @@ import Space from "../global/Space.vue";
 import Button from "../inputs/Button.vue";
 import Checkbox from "../inputs/Checkbox.vue";
 import NumberInput from "../inputs/Number.vue";
-import { compressImageFile, CompressOutcome } from "../../utils/compress";
+import { compressImageFile, CompressOutcome, MAX_PASSES } from "../../utils/compress";
 import {
   SLACK_EMOJI_SIZE_LIMIT, DISCORD_EMOJI_SIZE_LIMIT, formatKiB,
 } from "../../utils/sizeLimits";
@@ -23,7 +23,11 @@ export default defineComponent({
       previewUrl: "",
       preset: "slack" as Preset,
       customKb: 100,
+      maxPasses: MAX_PASSES,
       lockResolution: false,
+      useLongSide: false,
+      longSide: 128,
+      repeat: false,
       busy: false,
       tried: 0,
       error: "",
@@ -87,6 +91,10 @@ export default defineComponent({
           this.limitBytes,
           this.lockResolution,
           (n) => { this.tried = n; },
+          {
+            maxLongSide: this.useLongSide ? Math.max(1, Math.floor(Number(this.longSide) || 1)) : null,
+            repeat: this.repeat,
+          },
         );
         if (myToken !== this.token) return;
         this.result = r;
@@ -167,17 +175,32 @@ export default defineComponent({
         <Checkbox v-model="lockResolution" name="解像度を保つ">
           解像度(縦横の大きさ)を変えない(画質とコマ数だけで収める)
         </Checkbox>
+        <div class="ct-row">
+          <Checkbox v-model="useLongSide" name="圧縮後の解像度を指定">
+            圧縮後の解像度を指定する(長辺)
+          </Checkbox>
+          <span v-if="useLongSide" class="ct-custom">
+            <NumberInput v-model="longSide" :min="16" :max="2048" style="width: 90px; flex-shrink: 0;" />
+            <span>px</span>
+          </span>
+        </div>
+        <p v-if="useLongSide" class="ct-note">
+          ※ 縦横比はそのままで、元の画像より大きくはしません。
+        </p>
+        <Checkbox v-model="repeat" name="収まらなければもう一度圧縮">
+          1回で収まらなければ、圧縮後のGIFをもう一度圧縮する(最大{{ maxPasses }}回。アニメGIFのみ)
+        </Checkbox>
         <Button type="text" name="圧縮する" :disabled="busy" @click="onCompress">
           {{ busy ? `圧縮中…(${tried}回試行)` : "圧縮する" }}
         </Button>
         <template v-if="result">
           <p class="ct-msg" :class="{ 'ct-msg-warn': !result.met }">
             <template v-if="result.met">
-              ✅ {{ originalText }} → {{ resultText }} に収まりました({{ result.width }}×{{ result.height }}{{ result.animated ? `、${result.frameCount}コマ` : "" }})。
+              ✅ {{ originalText }} → {{ resultText }} に収まりました({{ result.width }}×{{ result.height }}{{ result.animated ? `、${result.frameCount}コマ` : "" }}{{ result.passes > 1 ? `、${result.passes}回圧縮` : "" }})。
             </template>
             <template v-else>
-              ⚠️ 設定を最小まで下げても {{ resultText }} までしか小さくなりませんでした。
-              元の画像を小さくするか、上限を変えてお試しください。
+              ⚠️ 設定を最小まで下げても {{ resultText }} までしか小さくなりませんでした{{ result.passes > 1 ? `(${result.passes}回圧縮)` : "" }}。
+              元の画像を小さくするか、上限を変えてお試しください。{{ repeat || !result.animated ? "" : "「もう一度圧縮する」をオンにすると、さらに小さくできる場合があります。" }}
             </template>
           </p>
           <p v-if="result.animated" class="ct-note">
