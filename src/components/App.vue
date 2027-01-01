@@ -16,6 +16,7 @@ import CopyPasteTool from "./cards/CopyPasteTool.vue";
 import BackupTool from "./cards/BackupTool.vue";
 import CompressTool from "./cards/CompressTool.vue";
 import GifEditTool from "./cards/GifEditTool.vue";
+import AnalyzeTool from "./cards/AnalyzeTool.vue";
 import PresetImportTool from "./cards/PresetImportTool.vue";
 import BaseImage from "./cards/BaseImage.vue";
 import Tutorial from "./cards/Tutorial.vue";
@@ -56,6 +57,7 @@ export default defineComponent({
     BackupTool,
     CompressTool,
     GifEditTool,
+    AnalyzeTool,
     PresetImportTool,
     Tools,
     Card,
@@ -73,6 +75,7 @@ export default defineComponent({
       stretchAspect: 1 as (number | null),
       toolsCategories: [
         { value: "image", label: "画像・GIFの加工" },
+        { value: "analyze", label: "解析" },
         { value: "slack", label: "Slack・共有" },
         { value: "data", label: "データ管理" },
       ],
@@ -258,6 +261,17 @@ export default defineComponent({
         this.ui.showTargetPanel = false;
       }
     },
+    /** 解析で見つけた候補を、テキストモードの入力欄に反映して開く */
+    onOpenAnalyzed(snapshot: Record<string, unknown>): void {
+      this.ui.tools = false;
+      this.ui.mode = "text";
+      this.ui.showTargetPanel = false;
+      this.$nextTick(() => {
+        const textSource = this.$refs.textSourceRef as { applySnapshot?: (s: unknown) => void } | undefined;
+        textSource?.applySnapshot?.(snapshot);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    },
     getFullSnapshot(): { mode: string, target: unknown, text: unknown, parts: unknown, overlays: OverlayItem[] } {
       const target = this.$refs.targetRef as { snapshotConf?: () => unknown } | undefined;
       const textSource = this.$refs.textSourceRef as { getSnapshot?: () => unknown } | undefined;
@@ -407,6 +421,11 @@ export default defineComponent({
                 </div>
                 <div class="tool-section">
                   <GifEditTool />
+                </div>
+              </template>
+              <template v-else-if="ui.toolsCategory === 'analyze'">
+                <div class="tool-section tool-section-first">
+                  <AnalyzeTool @open-text="onOpenAnalyzed" />
                 </div>
               </template>
               <template v-else-if="ui.toolsCategory === 'slack'">
