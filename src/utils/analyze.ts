@@ -23,6 +23,7 @@ export type EmojiAnalysis = {
   gradient: { color: string, pos: number }[],
   first: HTMLCanvasElement,
   motion: MotionResult | null, // アニメーションのときだけ
+  frames: HTMLCanvasElement[],
 };
 
 export type FontOption = { label: string, value: string };
@@ -219,6 +220,7 @@ export const analyzeFile = async (file: File): Promise<EmojiAnalysis> => {
     gradient: detectGradient(rows),
     first,
     motion: frames.length > 1 ? detectMotion(frames, bg) : null,
+    frames,
   };
 };
 

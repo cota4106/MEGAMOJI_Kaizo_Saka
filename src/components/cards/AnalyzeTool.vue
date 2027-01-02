@@ -8,6 +8,8 @@ import fontGroups from "../../constants/fonts";
 import {
   analyzeFile, findFonts, EmojiAnalysis, MatchResult,
 } from "../../utils/analyze";
+import { estimateEffect, estimateSpeed, EffectEstimate } from "../../utils/estimate";
+import { MotionFinding } from "../../utils/motion";
 import { formatKiB } from "../../utils/sizeLimits";
 
 const allFonts = () => fontGroups.flatMap((g) => g.fonts);
@@ -26,11 +28,22 @@ export default defineComponent({
       busy: false,
       progress: 0,
       matches: [] as MatchResult[],
+      estimate: null as (EffectEstimate | null),
+      estimating: false,
       error: "",
       token: 0,
     };
   },
   computed: {
+    /** 強さまで推定できた(調べている)ときは、傾きなどの大まかな推測は出さない(食い違うため) */
+    findings(): MotionFinding[] {
+      const all = this.info?.motion?.findings ?? [];
+      if (!this.estimate && !this.estimating) return all;
+      return all.filter((f) => /色|ネオン/.test(f.label));
+    },
+    speed(): { label: string, detail: string } | null {
+      return this.info ? estimateSpeed(this.info.delays) : null;
+    },
     infoRows(): { label: string, value: string }[] {
       const a = this.info;
       if (!a) return [];
@@ -94,16 +107,33 @@ export default defineComponent({
       this.matches = [];
       this.error = "";
       this.busy = false;
+      this.estimate = null;
+      this.estimating = false;
       this.fileName = f.name;
       this.previewUrl = URL.createObjectURL(f);
       try {
         const info = await analyzeFile(f);
-        if (myToken === this.token) this.info = info;
+        if (myToken !== this.token) return;
+        this.info = info;
+        if (info.animated) await this.runEstimate(info);
       } catch (err) {
         if (myToken === this.token) {
           this.error = err instanceof Error ? err.message : "読み込みに失敗しました。";
         }
       }
+    },
+    async runEstimate(info: EmojiAnalysis): Promise<void> {
+      // フォント探しを始めると token が変わるので、画像が変わったかどうかで打ち切る
+      const url = this.previewUrl;
+      const stale = () => url !== this.previewUrl;
+      this.estimating = true;
+      const bg = info.background
+        ? [1, 3, 5].map((i) => parseInt((info.background as string).slice(i, i + 2), 16))
+        : null;
+      const result = await estimateEffect(info.frames, bg, stale);
+      if (stale()) return;
+      this.estimate = result;
+      this.estimating = false;
     },
     waitFonts(): Promise<void> {
       // 一部が読み込めなくても、20秒たったら読み込めた分だけで調べる
@@ -218,11 +248,11 @@ export default defineComponent({
         </div>
         <div v-if="info.motion" class="an-motion">
           <span class="an-label">動き・エフェクトの予測</span>
-          <p v-if="!info.motion.findings.length" class="an-msg">
+          <p v-if="!findings.length && !estimate && !estimating" class="an-msg">
             はっきりした動きや色の変化は見つかりませんでした。
           </p>
-          <ul v-else class="an-findings">
-            <li v-for="f in info.motion.findings" :key="f.label">
+          <ul v-else-if="findings.length" class="an-findings">
+            <li v-for="f in findings" :key="f.label">
               <strong>{{ f.label }}</strong>(確かさ: {{ f.confidence }})
               <br>
               <span class="an-note">{{ f.detail }}</span>
@@ -231,6 +261,34 @@ export default defineComponent({
           <p v-if="info.motion.period < info.frameCount" class="an-msg">
             {{ info.motion.period }}コマで一巡し、{{ info.frameCount / info.motion.period }}回くり返しています。
           </p>
+          <div class="an-estimate">
+            <span class="an-label">強さ・速さの推定(MEGAMOJIで作った場合)</span>
+            <p v-if="speed" class="an-msg">
+              速さ: <strong>{{ speed.label }}</strong>({{ speed.detail }})
+            </p>
+            <p v-else class="an-note">
+              速さ: MEGAMOJIの4段階に当てはまりません。上の「1周の長さ」を参考にしてください。
+            </p>
+            <p v-if="estimating" class="an-msg">
+              強さを調べています…
+            </p>
+            <template v-else-if="estimate">
+              <p class="an-msg">
+                <strong>{{ estimate.effect }}</strong>:
+                <span v-for="p in estimate.params" :key="p.label">
+                  {{ p.label }} {{ p.value }}、
+                </span>
+                動き方 {{ estimate.easing }}
+              </p>
+              <p class="an-note">
+                再現度 {{ Math.round(estimate.match * 100) }}%
+              </p>
+            </template>
+            <p v-else class="an-note">
+              強さは推定できませんでした。
+              対象は、ウェイヴ・横ゆれ・縦ゆれ・ゆらゆら・びょいんびょいんを1つだけかけた場合です。
+            </p>
+          </div>
           <p class="an-note">
             ※ コマ同士を見比べた推測です。元の絵が最初から持っていた動きと、後からかけたエフェクトは区別できません。
           </p>
@@ -379,6 +437,12 @@ export default defineComponent({
 }
 
 .an-motion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingSmall);
+}
+
+.an-estimate {
   display: flex;
   flex-direction: column;
   gap: var(--spacingSmall);
