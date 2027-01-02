@@ -272,6 +272,27 @@ export default defineComponent({
         window.scrollTo({ top: 0, behavior: "smooth" });
       });
     },
+    /** 解析結果をプリセットに保存する。「使う」なら、そのまま読み込んでエフェクト設定を開く */
+    onSaveAnalyzedPreset(data: {
+      name: string, overrides: Record<string, unknown>, external: unknown, apply: boolean,
+    }): void {
+      const target = this.$refs.targetRef as {
+        addAnalyzedPreset?: (n: string, o: unknown, e: unknown, a: boolean) => void,
+      } | undefined;
+      if (!data.apply) {
+        target?.addAnalyzedPreset?.(data.name, data.overrides, data.external, false);
+        return;
+      }
+      this.ui.tools = false;
+      if (data.external) {
+        this.ui.mode = "text";
+      }
+      this.$nextTick(() => {
+        target?.addAnalyzedPreset?.(data.name, data.overrides, data.external, true);
+        this.ui.showTargetPanel = true;
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      });
+    },
     getFullSnapshot(): { mode: string, target: unknown, text: unknown, parts: unknown, overlays: OverlayItem[] } {
       const target = this.$refs.targetRef as { snapshotConf?: () => unknown } | undefined;
       const textSource = this.$refs.textSourceRef as { getSnapshot?: () => unknown } | undefined;
@@ -425,7 +446,7 @@ export default defineComponent({
               </template>
               <template v-else-if="ui.toolsCategory === 'analyze'">
                 <div class="tool-section tool-section-first">
-                  <AnalyzeTool @open-text="onOpenAnalyzed" />
+                  <AnalyzeTool @open-text="onOpenAnalyzed" @save-preset="onSaveAnalyzedPreset" />
                 </div>
               </template>
               <template v-else-if="ui.toolsCategory === 'slack'">

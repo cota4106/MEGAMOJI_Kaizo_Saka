@@ -4,6 +4,7 @@ import Fieldset from "../inputs/Fieldset.vue";
 import Space from "../global/Space.vue";
 import Button from "../inputs/Button.vue";
 import Textarea from "../inputs/Textarea.vue";
+import Input from "../inputs/Input.vue";
 import fontGroups from "../../constants/fonts";
 import {
   analyzeFile, findFonts, EmojiAnalysis, MatchResult,
@@ -16,9 +17,9 @@ const allFonts = () => fontGroups.flatMap((g) => g.fonts);
 
 export default defineComponent({
   components: {
-    Fieldset, Space, Button, Textarea,
+    Fieldset, Space, Button, Textarea, Input,
   },
-  emits: ["open-text"],
+  emits: ["open-text", "save-preset"],
   data() {
     return {
       fileName: "",
@@ -32,6 +33,9 @@ export default defineComponent({
       estimating: false,
       error: "",
       token: 0,
+      presetName: "",
+      presetMatch: 0, // プリセットに含める候補(-1 = 文字は含めない)
+      savedMessage: "",
     };
   },
   computed: {
@@ -79,6 +83,25 @@ export default defineComponent({
     close(): boolean {
       return this.matches.length > 1 && this.matches[0].score - this.matches[1].score < 0.03;
     },
+    /** 解析で分かった内容のうち、プリセットに入るもの */
+    presetContents(): string[] {
+      const list: string[] = [];
+      const a = this.info;
+      if (!a) return list;
+      const match = this.matches[this.presetMatch];
+      if (match) list.push(`文字・フォント(${match.fontLabel})・色`);
+      list.push(a.background ? `背景色 ${a.background}` : "背景の透過");
+      if (this.estimate) {
+        const values = this.estimate.params.map((p) => `${p.label} ${p.value}`).join("・");
+        list.push(`${this.estimate.effect}(${values})`, `動き方 ${this.estimate.easing}`);
+      }
+      if (this.hasNeon) list.push("ネオン");
+      if (a.animated) list.push(this.speed ? `速さ ${this.speed.label}` : "1周の長さ");
+      return list;
+    },
+    hasNeon(): boolean {
+      return !!this.info?.motion?.findings.some((f) => f.label.includes("ネオン"));
+    },
     weak(): boolean {
       return this.matches.length > 0 && this.matches[0].score < 0.7;
     },
@@ -109,6 +132,9 @@ export default defineComponent({
       this.busy = false;
       this.estimate = null;
       this.estimating = false;
+      this.presetName = f.name.replace(/\.[^.]+$/, "");
+      this.presetMatch = 0;
+      this.savedMessage = "";
       this.fileName = f.name;
       this.previewUrl = URL.createObjectURL(f);
       try {
@@ -159,8 +185,11 @@ export default defineComponent({
       this.error = "";
       try {
         await this.waitFonts();
+        const info = this.info as EmojiAnalysis;
+        // ウェイヴの歪みが分かっていれば、戻した絵で探す
+        const restored = this.estimate?.restored;
         const matches = await findFonts(
-          this.info as EmojiAnalysis,
+          restored ? { ...info, first: restored } : info,
           this.text,
           allFonts().filter((f) => f.loaded),
           (p) => { this.progress = p; },
@@ -168,6 +197,8 @@ export default defineComponent({
         );
         if (myToken !== this.token) return;
         this.matches = matches;
+        this.presetMatch = 0;
+        this.savedMessage = "";
       } catch (err) {
         if (myToken !== this.token) return;
         this.error = err instanceof Error ? err.message : "解析に失敗しました。";
@@ -177,6 +208,55 @@ export default defineComponent({
     },
     onOpen(match: MatchResult): void {
       this.$emit("open-text", JSON.parse(JSON.stringify(match.snapshot)));
+    },
+    onSavePreset(apply: boolean): void {
+      const a = this.info;
+      if (!a || this.estimating || this.busy) return;
+      const match = this.matches[this.presetMatch];
+      const overrides: Record<string, unknown> = {
+        transparent: !a.background,
+      };
+      if (a.background) overrides.backgroundColor = a.background;
+      const effects: string[] = [];
+      const webglEffects: string[] = [];
+      const effectParams: Record<string, Record<string, number>> = {};
+      const webglEffectParams: Record<string, Record<string, number>> = {};
+      if (this.estimate) {
+        const webgl = this.estimate.effect === "ウェイヴ";
+        (webgl ? webglEffects : effects).push(this.estimate.effect);
+        (webgl ? webglEffectParams : effectParams)[this.estimate.effect] = Object.fromEntries(
+          this.estimate.params.map((p) => [p.key, Number(p.value)]),
+        );
+        overrides.easing = this.estimate.easing;
+      }
+      if (this.hasNeon) effects.push("ネオン");
+      Object.assign(overrides, {
+        effects, webglEffects, effectParams, webglEffectParams,
+      });
+      if (a.animated) {
+        const durations: Record<string, number> = {
+          コマ送り: 2.0, ゆっくり: 1.3, ふつう: 0.8, はやい: 0.3,
+        };
+        if (this.speed) {
+          overrides.speedLabel = this.speed.label;
+          overrides.duration = durations[this.speed.label];
+        } else {
+          const total = a.delays.reduce((l, r) => l + r, 0) / 1000;
+          overrides.duration = Math.min(10, Math.max(0.1, Math.round(total * 10) / 10));
+        }
+      }
+      const name = this.presetName.trim();
+      this.$emit("save-preset", {
+        name,
+        overrides,
+        external: match
+          ? { ...JSON.parse(JSON.stringify(match.snapshot)), overlays: [] }
+          : undefined,
+        apply,
+      });
+      this.savedMessage = apply
+        ? ""
+        : "保存しました。エフェクト設定の「プリセット」から呼び出せます。";
     },
     describe(match: MatchResult): string {
       const s = match.snapshot as {
@@ -307,7 +387,11 @@ export default defineComponent({
           <p class="an-note">
             改行の位置が分かるときは改行して入力してください。改行しなければ、改行の入れ方も一緒に調べます。
           </p>
-          <Button type="text" name="フォントを探す" :disabled="busy || !text.trim()" @click="onSearch">
+          <Button
+              type="text"
+              name="フォントを探す"
+              :disabled="busy || estimating || !text.trim()"
+              @click="onSearch">
             {{ busy ? `調べています…(${Math.round(progress * 100)}%)` : "🔍 フォントを探す" }}
           </Button>
         </div>
@@ -338,6 +422,45 @@ export default defineComponent({
           </p>
         </template>
       </template>
+      <div v-if="info" class="an-preset">
+        <span class="an-label">解析結果をプリセットに保存</span>
+        <div v-if="matches.length" class="an-choices">
+          <label v-for="(m, i) in matches" :key="i" class="an-choice">
+            <input v-model="presetMatch" type="radio" name="プリセットの候補" :value="i">
+            {{ i + 1 }}位: {{ m.fontLabel }}
+          </label>
+          <label class="an-choice">
+            <input v-model="presetMatch" type="radio" name="プリセットの候補" :value="-1">
+            文字は含めない
+          </label>
+        </div>
+        <p v-else class="an-note">
+          文字とフォントも保存するには、先に「フォントを探す」を実行してください。
+        </p>
+        <p class="an-note">
+          保存される内容: {{ presetContents.join("、") }}
+        </p>
+        <Input v-model="presetName" name="解析プリセット名" block placeholder="プリセット名" />
+        <Space>
+          <Button
+              type="text"
+              name="解析結果をプリセットに保存"
+              :disabled="busy || estimating"
+              @click="onSavePreset(false)">
+            💾 保存
+          </Button>
+          <Button
+              type="text"
+              name="解析結果を保存して使う"
+              :disabled="busy || estimating"
+              @click="onSavePreset(true)">
+            保存して使う
+          </Button>
+        </Space>
+        <p v-if="savedMessage" class="an-msg">
+          {{ savedMessage }}
+        </p>
+      </div>
       <p v-if="error" class="an-msg an-warn">
         {{ error }}
       </p>
@@ -451,6 +574,26 @@ export default defineComponent({
 .an-findings {
   padding-left: 1.2em;
   margin: 0;
+  font-size: var(--fontSizeMedium);
+  color: var(--fg);
+}
+
+.an-preset {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingSmall);
+}
+
+.an-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacingSmall) var(--spacingLarge);
+}
+
+.an-choice {
+  display: inline-flex;
+  gap: var(--spacingSmall);
+  align-items: center;
   font-size: var(--fontSizeMedium);
   color: var(--fg);
 }

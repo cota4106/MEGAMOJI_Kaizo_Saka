@@ -529,6 +529,41 @@ export default defineComponent({
       }
     },
     // --- presets -----------------------------------------------------
+    /**
+     * 解析結果からプリセットを作って保存する。
+     * 指定の無い項目(切り抜き方など)は今の設定を使い、エフェクト類は解析で分かったものだけにする。
+     */
+    addAnalyzedPreset(
+      name: string,
+      overrides: Partial<ConfSnapshot>,
+      external: unknown,
+      apply: boolean,
+    ): void {
+      const preset: Preset = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        name: name || `プリセット ${this.presets.length + 1}`,
+        snapshot: {
+          ...this.snapshotConf(),
+          cells: [1, 1],
+          animation: null,
+          animationInvert: false,
+          staticEffects: [],
+          effects: [],
+          webglEffects: [],
+          staticEffectParams: {},
+          effectParams: {},
+          webglEffectParams: {},
+          ...overrides,
+        },
+        external,
+        savedAt: Date.now(),
+      };
+      this.presets = [preset, ...this.presets];
+      savePresetsToStorage(this.presets);
+      if (apply) {
+        this.applyPreset(preset);
+      }
+    },
     savePreset(): void {
       const name = this.newPresetName.trim() || `プリセット ${this.presets.length + 1}`;
       const preset: Preset = {
