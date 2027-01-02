@@ -2,6 +2,7 @@
  * 絵文字の解析: 大きさ・コマ数・色などの「画像から確実に読み取れる情報」と、
  * 入力された文字を各フォントで描いて見比べる「フォント探し」を行う。
  */
+import { parseGIF, decompressFrames } from "gifuct-js";
 import { decodeGif } from "./gifDecode";
 import { makeTextImage } from "./textimage";
 import { OUTLINE_THICKNESS } from "../constants/emoji";
@@ -33,6 +34,8 @@ export type MatchResult = {
 
 type RGB = [number, number, number];
 
+/** 背景色とこれ以上離れていれば「背景ではない」とみなす(色の一覧用) */
+const BG_TOLERANCE = 24;
 /** 比較用にそろえる大きさ */
 const CMP = 64;
 /** 描き比べのときの文字の高さ */
@@ -79,7 +82,7 @@ const loadStill = (file: File): Promise<HTMLCanvasElement> => new Promise((resol
 /** 2色の中間(輪郭のぼかしでできる色)かどうか */
 const isBlend = (c: RGB, a: RGB, b: RGB): boolean => {
   const length = dist(a, b);
-  return length > 0 && dist(c, a) + dist(c, b) - length < 12;
+  return length > 0 && dist(c, a) + dist(c, b) - length < 5;
 };
 
 const pickColors = (pixels: RGB[], background: RGB | null = null): ColorShare[] => {
@@ -146,9 +149,11 @@ export const analyzeFile = async (file: File): Promise<EmojiAnalysis> => {
   let frames: HTMLCanvasElement[] = [];
   let delays: number[] = [];
   if (file.type === "image/gif" || /\.gif$/i.test(file.name)) {
-    const gif = await decodeGif(await file.arrayBuffer());
-    frames = gif.frames.map((f) => f.canvas);
-    delays = gif.frames.map((f) => f.delay);
+    const buffer = await file.arrayBuffer();
+    frames = (await decodeGif(buffer)).frames.map((f) => f.canvas);
+    // 速さはブラウザでの再生に合わせる(0.01秒以下の指定は0.1秒として再生される)
+    delays = decompressFrames(parseGIF(buffer), false)
+      .map((f) => (f.delay > 10 ? f.delay : 100));
   } else {
     frames = [await loadStill(file)];
   }
@@ -191,7 +196,7 @@ export const analyzeFile = async (file: File): Promise<EmojiAnalysis> => {
     const row: RGB[] = [];
     for (let x = 0; x < w; x += 1) {
       const p = at(x, y);
-      if (data[(y * w + x) * 4 + 3] >= 200 && (!bg || dist(p, bg) > 60)) {
+      if (data[(y * w + x) * 4 + 3] >= 200 && (!bg || dist(p, bg) > BG_TOLERANCE)) {
         pixels.push(p);
         row.push(p);
       }
@@ -224,12 +229,13 @@ const toLabels = (
   source: HTMLCanvasElement,
   background: RGB | null,
   palette: RGB[],
+  tolerance = 0,
 ): Uint8Array | null => {
   const sctx = context(source);
   const { width: w, height: h } = source;
   const { data } = sctx.getImageData(0, 0, w, h);
   const isFg = (i: number) => data[i + 3] >= 128
-    && (!background || dist([data[i], data[i + 1], data[i + 2]], background) > 60);
+    && (!background || dist([data[i], data[i + 1], data[i + 2]], background) > tolerance);
   let x0 = w;
   let y0 = h;
   let x1 = -1;
@@ -341,7 +347,14 @@ export const findFonts = async (
     }
   }
 
-  const targets = styles.map((s) => toLabels(analysis.first, bg, s.palette));
+  const targets = styles.map((s) => {
+    // 文字の色が背景に近いほど、境目を背景寄りにする(文字色と背景色の中間が境目)
+    const inks = [s.color, ...s.outlines, ...s.gradient.map((g) => g.color)];
+    const tolerance = bg
+      ? Math.max(12, Math.min(...inks.map((c) => dist(hexToRgb(c), bg))) * 0.5)
+      : 0;
+    return toLabels(analysis.first, bg, s.palette, tolerance);
+  });
 
   const render = (font: string, layout: Layout) => makeTextImage(
     layout.content,
