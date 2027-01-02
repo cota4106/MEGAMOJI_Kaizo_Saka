@@ -63,7 +63,7 @@ const newCanvas = (w: number, h: number): HTMLCanvasElement => {
   return c;
 };
 
-const loadStill = (file: File): Promise<HTMLCanvasElement> => new Promise((resolve, reject) => {
+export const loadStill = (file: File): Promise<HTMLCanvasElement> => new Promise((resolve, reject) => {
   const url = URL.createObjectURL(file);
   const img = new Image();
   img.onload = () => {

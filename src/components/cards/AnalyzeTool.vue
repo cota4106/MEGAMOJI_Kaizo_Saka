@@ -7,8 +7,9 @@ import Textarea from "../inputs/Textarea.vue";
 import Input from "../inputs/Input.vue";
 import fontGroups from "../../constants/fonts";
 import {
-  analyzeFile, findFonts, EmojiAnalysis, MatchResult,
+  analyzeFile, findFonts, loadStill, EmojiAnalysis, MatchResult,
 } from "../../utils/analyze";
+import { identifyEffects, IdentifyResult } from "../../utils/identify";
 import { estimateEffect, estimateSpeed, EffectEstimate } from "../../utils/estimate";
 import { MotionFinding } from "../../utils/motion";
 import { formatKiB } from "../../utils/sizeLimits";
@@ -36,6 +37,12 @@ export default defineComponent({
       presetName: "",
       presetMatch: 0, // プリセットに含める候補(-1 = 文字は含めない)
       savedMessage: "",
+      originalName: "",
+      identified: null as (IdentifyResult[] | null),
+      identifying: false,
+      identifyProgress: 0,
+      identifyError: "",
+      identifyToken: 0,
     };
   },
   computed: {
@@ -91,6 +98,14 @@ export default defineComponent({
       const match = this.matches[this.presetMatch];
       if (match) list.push(`文字・フォント(${match.fontLabel})・色`);
       list.push(a.background ? `背景色 ${a.background}` : "背景の透過");
+      if (this.exact) {
+        this.exact.parts.forEach((part) => {
+          list.push(part.paramText ? `${part.name}(${part.paramText})` : part.name);
+        });
+        list.push(`動き方 ${this.exact.easing}`);
+        if (a.animated) list.push(this.speed ? `速さ ${this.speed.label}` : "1周の長さ");
+        return list;
+      }
       if (this.estimate) {
         const values = this.estimate.params.map((p) => `${p.label} ${p.value}`).join("・");
         list.push(`${this.estimate.effect}(${values})`, `動き方 ${this.estimate.easing}`);
@@ -98,6 +113,11 @@ export default defineComponent({
       if (this.hasNeon) list.push("ネオン");
       if (a.animated) list.push(this.speed ? `速さ ${this.speed.label}` : "1周の長さ");
       return list;
+    },
+    /** 元画像との見比べで、十分に再現できたもの */
+    exact(): IdentifyResult | null {
+      const best = this.identified?.[0];
+      return best && best.match >= 0.6 ? best : null;
     },
     hasNeon(): boolean {
       return !!this.info?.motion?.findings.some((f) => f.label.includes("ネオン"));
@@ -108,12 +128,50 @@ export default defineComponent({
   },
   beforeUnmount() {
     this.token += 1;
+    this.identifyToken += 1;
     this.revoke();
   },
   methods: {
     revoke(): void {
       if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
       this.previewUrl = "";
+    },
+    resetIdentify(): void {
+      this.identifyToken += 1;
+      this.originalName = "";
+      this.identified = null;
+      this.identifying = false;
+      this.identifyError = "";
+    },
+    onPickOriginal(): void {
+      (this.$refs.original as HTMLInputElement).click();
+    },
+    async onOriginal(e: Event): Promise<void> {
+      const input = e.target as HTMLInputElement;
+      const f = input.files && input.files[0];
+      input.value = "";
+      if (!f || !this.info) return;
+      this.resetIdentify();
+      const myToken = this.identifyToken;
+      this.originalName = f.name;
+      this.identifying = true;
+      this.identifyProgress = 0;
+      this.savedMessage = "";
+      try {
+        const original = await loadStill(f);
+        const result = await identifyEffects(
+          this.info as EmojiAnalysis,
+          original,
+          (p) => { this.identifyProgress = p; },
+          () => myToken !== this.identifyToken,
+        );
+        if (myToken !== this.identifyToken) return;
+        this.identified = result;
+      } catch (err) {
+        if (myToken !== this.identifyToken) return;
+        this.identifyError = err instanceof Error ? err.message : "解析に失敗しました。";
+      }
+      this.identifying = false;
     },
     onPick(): void {
       (this.$refs.input as HTMLInputElement).click();
@@ -135,6 +193,7 @@ export default defineComponent({
       this.presetName = f.name.replace(/\.[^.]+$/, "");
       this.presetMatch = 0;
       this.savedMessage = "";
+      this.resetIdentify();
       this.fileName = f.name;
       this.previewUrl = URL.createObjectURL(f);
       try {
@@ -211,7 +270,7 @@ export default defineComponent({
     },
     onSavePreset(apply: boolean): void {
       const a = this.info;
-      if (!a || this.estimating || this.busy) return;
+      if (!a || this.estimating || this.identifying || this.busy) return;
       const match = this.matches[this.presetMatch];
       const overrides: Record<string, unknown> = {
         transparent: !a.background,
@@ -221,15 +280,41 @@ export default defineComponent({
       const webglEffects: string[] = [];
       const effectParams: Record<string, Record<string, number>> = {};
       const webglEffectParams: Record<string, Record<string, number>> = {};
-      if (this.estimate) {
-        const webgl = this.estimate.effect === "ウェイヴ";
-        (webgl ? webglEffects : effects).push(this.estimate.effect);
-        (webgl ? webglEffectParams : effectParams)[this.estimate.effect] = Object.fromEntries(
-          this.estimate.params.map((p) => [p.key, Number(p.value)]),
-        );
-        overrides.easing = this.estimate.easing;
+      let { estimate } = this;
+      if (this.exact) {
+        estimate = null;
+        const lists = { effects, webglEffects } as Record<string, string[]>;
+        const staticEffects: string[] = [];
+        const staticEffectParams: Record<string, Record<string, number>> = {};
+        lists.staticEffects = staticEffects;
+        const params = {
+          effects: effectParams,
+          webglEffects: webglEffectParams,
+          staticEffects: staticEffectParams,
+        } as Record<string, Record<string, Record<string, number>>>;
+        this.exact.parts.forEach((part) => {
+          if (part.kind === "animation") {
+            overrides.animation = part.name;
+            overrides.animationInvert = part.invert;
+            return;
+          }
+          lists[part.kind].push(part.name);
+          if (Object.keys(part.params).length) params[part.kind][part.name] = { ...part.params };
+        });
+        overrides.easing = this.exact.easing;
+        overrides.trimming = this.exact.trimming;
+        overrides.staticEffects = staticEffects;
+        overrides.staticEffectParams = staticEffectParams;
       }
-      if (this.hasNeon) effects.push("ネオン");
+      if (estimate) {
+        const webgl = estimate.effect === "ウェイヴ";
+        (webgl ? webglEffects : effects).push(estimate.effect);
+        (webgl ? webglEffectParams : effectParams)[estimate.effect] = Object.fromEntries(
+          estimate.params.map((p) => [p.key, Number(p.value)]),
+        );
+        overrides.easing = estimate.easing;
+      }
+      if (this.hasNeon && !this.exact) effects.push("ネオン");
       Object.assign(overrides, {
         effects, webglEffects, effectParams, webglEffectParams,
       });
@@ -422,6 +507,51 @@ export default defineComponent({
           </p>
         </template>
       </template>
+      <div v-if="info" class="an-identify">
+        <span class="an-label">元の画像と見比べて、エフェクトを特定</span>
+        <p class="an-note">
+          エフェクトをかける前の画像があれば、実際にかけて見比べ、エフェクト名と強さを探します(2つ重ねまで)。
+        </p>
+        <Space>
+          <Button type="text" name="元の画像を選ぶ" :disabled="identifying" @click="onPickOriginal">
+            <template #icon>
+              🖼️
+            </template>
+            {{ identifying ? `調べています…(${Math.round(identifyProgress * 100)}%)` : "元の画像を選ぶ" }}
+          </Button>
+          <Button v-if="identifying" type="text" name="特定を中止" @click="resetIdentify">
+            中止
+          </Button>
+          <span v-if="originalName" class="an-file">{{ originalName }}</span>
+        </Space>
+        <input
+            ref="original"
+            type="file"
+            accept="image/*"
+            class="an-hidden an-original"
+            @change="onOriginal">
+        <template v-if="identified">
+          <p v-if="!exact" class="an-msg an-warn">
+            うまく再現できませんでした。元の画像が違うか、3つ以上の重ねがけ、毎回形が変わるエフェクトの可能性があります。
+          </p>
+          <ol v-if="identified.length" class="an-findings an-identified">
+            <li v-for="(r, i) in identified" :key="i">
+              <strong>{{ r.label }}</strong>(再現度 {{ Math.round(r.match * 100) }}%)
+              <br>
+              <span class="an-note">
+                <template v-for="part in r.parts" :key="part.name">
+                  <template v-if="part.paramText">{{ part.name }}: {{ part.paramText }}、</template>
+                  <template v-if="part.invert">逆再生、</template>
+                </template>
+                動き方 {{ r.easing }}、切り抜き {{ r.trimming }}
+              </span>
+            </li>
+          </ol>
+        </template>
+        <p v-if="identifyError" class="an-msg an-warn">
+          {{ identifyError }}
+        </p>
+      </div>
       <div v-if="info" class="an-preset">
         <span class="an-label">解析結果をプリセットに保存</span>
         <div v-if="matches.length" class="an-choices">
@@ -445,14 +575,14 @@ export default defineComponent({
           <Button
               type="text"
               name="解析結果をプリセットに保存"
-              :disabled="busy || estimating"
+              :disabled="busy || estimating || identifying"
               @click="onSavePreset(false)">
             💾 保存
           </Button>
           <Button
               type="text"
               name="解析結果を保存して使う"
-              :disabled="busy || estimating"
+              :disabled="busy || estimating || identifying"
               @click="onSavePreset(true)">
             保存して使う
           </Button>
@@ -578,6 +708,7 @@ export default defineComponent({
   color: var(--fg);
 }
 
+.an-identify,
 .an-preset {
   display: flex;
   flex-direction: column;

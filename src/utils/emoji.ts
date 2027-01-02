@@ -4,7 +4,7 @@ import { cropCanvas, cutoutCanvasIntoCells, fixDrawImage } from "./canvas";
 
 const webglEnabled = webglInitialize();
 
-const renderFrameUncut = async (
+export const renderFrameUncut = async (
   keyframe: number,
   image: HTMLCanvasElement,
   offsetH: number,
