@@ -5,6 +5,7 @@
 import { parseGIF, decompressFrames } from "gifuct-js";
 import { decodeGif } from "./gifDecode";
 import { makeTextImage } from "./textimage";
+import { detectMotion, MotionResult } from "./motion";
 import { OUTLINE_THICKNESS } from "../constants/emoji";
 
 export type ColorShare = { hex: string, share: number };
@@ -21,6 +22,7 @@ export type EmojiAnalysis = {
   colors: ColorShare[],
   gradient: { color: string, pos: number }[],
   first: HTMLCanvasElement,
+  motion: MotionResult | null, // アニメーションのときだけ
 };
 
 export type FontOption = { label: string, value: string };
@@ -216,6 +218,7 @@ export const analyzeFile = async (file: File): Promise<EmojiAnalysis> => {
     colors: pickColors(pixels, bg),
     gradient: detectGradient(rows),
     first,
+    motion: frames.length > 1 ? detectMotion(frames, bg) : null,
   };
 };
 

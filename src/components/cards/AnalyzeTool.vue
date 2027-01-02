@@ -216,6 +216,25 @@ export default defineComponent({
                 :style="{ background: g.color }" />
           </span>
         </div>
+        <div v-if="info.motion" class="an-motion">
+          <span class="an-label">動き・エフェクトの予測</span>
+          <p v-if="!info.motion.findings.length" class="an-msg">
+            はっきりした動きや色の変化は見つかりませんでした。
+          </p>
+          <ul v-else class="an-findings">
+            <li v-for="f in info.motion.findings" :key="f.label">
+              <strong>{{ f.label }}</strong>(確かさ: {{ f.confidence }})
+              <br>
+              <span class="an-note">{{ f.detail }}</span>
+            </li>
+          </ul>
+          <p v-if="info.motion.period < info.frameCount" class="an-msg">
+            {{ info.motion.period }}コマで一巡し、{{ info.frameCount / info.motion.period }}回くり返しています。
+          </p>
+          <p class="an-note">
+            ※ コマ同士を見比べた推測です。元の絵が最初から持っていた動きと、後からかけたエフェクトは区別できません。
+          </p>
+        </div>
         <p v-if="info.animated" class="an-note">
           ※ 色とフォントは1コマ目で調べます。回転や拡大などのエフェクトがかかっていると、当たりにくくなります。
         </p>
@@ -357,6 +376,19 @@ export default defineComponent({
   height: 1.2em;
   border: 1px solid var(--border);
   border-radius: var(--borderRadius);
+}
+
+.an-motion {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacingSmall);
+}
+
+.an-findings {
+  padding-left: 1.2em;
+  margin: 0;
+  font-size: var(--fontSizeMedium);
+  color: var(--fg);
 }
 
 .an-search {
